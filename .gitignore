@@ -13,6 +13,8 @@ app/__pycache__/
 
 # БД
 *.db
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
 
@@ -25,6 +27,8 @@ logs/
 .idea/
 *.swp
 *.swo
+.DS_Store
+.pytest_cache/
 
 # ENV
 .env
