@@ -1,18 +1,19 @@
 # Mini Collaborator
 
-A small HTTP service that receives callbacks from third-party systems and stores everything they send, so you can inspect exactly what arrived: headers, query string, body, client IP, method and timestamp.
+A small HTTP + DNS service that receives callbacks from third-party systems and stores everything they send: HTTP requests (headers, query string, body, client IP, method) and DNS lookups (queried name, record type, client IP), each with a UTC timestamp.
 
-Give a client a token, hand it the callback URL that belongs to that token, and every request it sends to that URL is recorded and grouped under the token.
+Give a client a token, hand it the callback URL or the DNS name that belongs to that token, and every HTTP request or DNS lookup it makes is recorded and grouped under the token.
 
 ## Features
 
 - **Token issuing** — `GET /generate` returns a UUID4 token together with a ready-to-use callback URL
 - **Callback capture** — `GET`/`POST`/`PUT`/`DELETE`/`PATCH` on `/c/{token}` are all recorded, including headers, query parameters and raw body
-- **Log inspection** — read the full journal for a token, newest first
+- **DNS capture** — the built-in UDP DNS server records every query that arrives: name, record type, client IP; entries land in the same journal with method `DNS`
+- **Log inspection** — read the full journal for a token (HTTP and DNS together), newest first
 - **Statistics** — total count, unique client IPs, per-method breakdown, time range and a short recent list
 - **Automatic cleanup** — a background task deletes records older than a configurable age
 
-> Русский: сервис принимает коллбэки от внешних систем по токену и сохраняет всё, что они прислали, — заголовки, query, тело, IP, метод и время. Выдаёте клиенту токен, отдаёте ему ссылку для коллбэка, всё пришедшее собирается под этим токеном.
+> Русский: сервис принимает коллбэки от внешних систем по токену и сохраняет всё, что они прислали: HTTP-запросы (заголовки, query, тело, IP, метод и время) и DNS-запросы (имя, тип записи, IP и время). Выдаёте клиенту токен, отдаёте ему ссылку для коллбэка или DNS-имя — всё пришедшее собирается под этим токеном.
 
 ## Quick Start
 
@@ -50,19 +51,19 @@ curl http://127.0.0.1:8000/
 
 ```bash
 docker build -t mini-collaborator .
-docker run -p 8000:8000 --env-file .env mini-collaborator
+docker run -p 8000:8000 -p 1053:53/udp --env-file .env mini-collaborator
 ```
 
-The image is built from `Dockerfile` (`python:3.10-slim`), exposes port `8000` and starts `uvicorn app.main:app --host 0.0.0.0 --port 8000`.
+The image is built from `Dockerfile` (`python:3.14-slim`), exposes `8000` and `53/udp`, and starts `uvicorn app.main:app --host 0.0.0.0 --port 8000`. The DNS server binds `53/udp` inside the container without issues (containers run as root); the host's own `53` is usually taken by the system resolver, hence the `1053:53/udp` mapping above.
 
 Because the database is a SQLite file (`callbacks.db`) kept inside the container, its data is lost when the container is removed. Mount a host directory to keep it:
 
 ```bash
-docker run -p 8000:8000 --env-file .env -v "$(pwd)/data:/app/data" \
+docker run -p 8000:8000 -p 1053:53/udp --env-file .env -v "$(pwd)/data:/app/data" \
   -e DATABASE_URL=sqlite:////app/data/callbacks.db mini-collaborator
 ```
 
-> Русский: сборка образа и запуск контейнера с пробросом порта 8000 и передачей `.env`. Учтите, что SQLite-база лежит внутри контейнера и удаляется вместе с ним — монтируйте директорию и переопределяйте `DATABASE_URL`, если коллбэки должны переживать пересоздание контейнера.
+> Русский: сборка образа и запуск контейнера с пробросом портов 8000 (HTTP) и 1053→53/udp (DNS) и передачей `.env`. Внутри контейнера DNS-сервер слушает 53/udp от root, поэтому привязка проходит всегда; на хосте порт 53 обычно занят системным резолвером, поэтому наружу пробрасываем 1053. Учтите, что SQLite-база лежит внутри контейнера и удаляется вместе с ним — монтируйте директорию и переопределяйте `DATABASE_URL`, если коллбэки должны переживать пересоздание контейнера.
 
 ## Environment Variables
 
@@ -76,16 +77,21 @@ Copy `.env.sample` to `.env` and adjust. Values are read from the process enviro
 | `DATABASE_URL` | string | `sqlite:///callbacks.db` | SQLAlchemy connection URL |
 | `CLEANUP_HOURS` | int | `24` | Maximum record age in hours; older records are deleted |
 | `CLEANUP_INTERVAL` | int | `3600` | Seconds between cleanup passes |
+| `DNS_ENABLED` | bool | `True` | Enables the built-in UDP DNS server |
+| `DNS_PORT` | int | `53` | UDP port for the DNS server; ports below 1024 require root |
+| `DNS_DOMAIN` | string | `collab.local` | Domain served and recorded by the DNS server; also used in `GET /generate` |
 | `DEBUG` | bool | `False` | `true` enables auto-reload, debug logging and SQL echo |
 
 Notes:
 
 - If a variable is not set, the default above is used — the service does not fail to start.
-- `PORT`, `CLEANUP_HOURS` and `CLEANUP_INTERVAL` are converted to integers; a non-numeric value makes startup fail.
+- Inline comments (`KEY=value  # comment`) are stripped from values at startup, so the same `.env` works both locally (python-dotenv) and with `docker run --env-file`, which does not strip them itself.
+- `PORT`, `CLEANUP_HOURS`, `CLEANUP_INTERVAL` and `DNS_PORT` are converted to integers; a non-numeric value makes startup fail.
+- The DNS server binds `DNS_PORT`/udp at startup. Ports below 1024 need root; on a bind failure the service logs a warning and keeps running HTTP-only — set `DNS_PORT=1053` for unprivileged runs.
 - `DEBUG` is true only when its value lowercases to `true`.
 - **`LOCAL_IP` matters most.** It is what gets substituted into the `callback_url` returned by `GET /generate` and into `server_ip` at `/`. Leave it at `127.0.0.1` and callbacks sent from another machine will not reach you. Set it to the machine's real address on the local network, for example `192.168.1.100`.
 
-> Русский: все семь переменных перечислены в таблице со значениями по умолчанию — они совпадают с `app/config.py`. Переменные необязательны: незаданное значение заменяется значением по умолчанию, а числовые переменные (`PORT`, `CLEANUP_HOURS`, `CLEANUP_INTERVAL`) приводит к целому числу, и некорректное значение приведёт к падению на старте. Отдельно отмечена `LOCAL_IP` — она подставляется в `callback_url` из `GET /generate`, поэтому вместо `127.0.0.1` нужно указать реальный адрес машины в локальной сети, иначе внешние клиенты не смогут достучаться.
+> Русский: все десять переменных перечислены в таблице со значениями по умолчанию — они совпадают с `app/config.py`. Переменные необязательны: незаданное значение заменяется значением по умолчанию, а числовые переменные (`PORT`, `CLEANUP_HOURS`, `CLEANUP_INTERVAL`, `DNS_PORT`) приводит к целому числу, и некорректное значение приведёт к падению на старте. Инлайн-комментарии в значениях (`KEY=value  # comment`) вырезаются при чтении, поэтому один файл `.env` одинаково работает и локально через python-dotenv, и через `docker run --env-file`, который сам их не понимает. Отдельно отмечена `LOCAL_IP` — она подставляется в `callback_url` из `GET /generate`, поэтому вместо `127.0.0.1` нужно указать реальный адрес машины в локальной сети, иначе внешние клиенты не смогут достучаться. DNS-сервер слушает `DNS_PORT`/udp: порты ниже 1024 требуют прав root, при ошибке привязки сервис пишет предупреждение и работает дальше только с HTTP.
 
 ## API Reference
 
@@ -101,7 +107,7 @@ Response `200`:
 {
   "status": "ok",
   "service": "Mini Collaborator",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "server_ip": "192.168.1.100"
 }
 ```
@@ -131,14 +137,14 @@ Response `200`:
 |---|---|
 | `token` | UUID4 identifier used to group callbacks |
 | `callback_url` | Full URL to hand to the third party; built from `LOCAL_IP` and `PORT` |
-| `dns` | `<token>.collab.local` placeholder, only useful if you set up that DNS record |
+| `dns` | DNS name for the third party, served by the built-in DNS server; any `<anything>.<dns>` lookup is recorded under the token too |
 | `created_at` | ISO 8601 timestamp, UTC |
 
 ```bash
 curl http://127.0.0.1:8000/generate
 ```
 
-> Русский: каждый вызов выдаёт новый уникальный токен UUID4. Готовый `callback_url` собирается из `LOCAL_IP` и `PORT`, а не из адреса, по которому пришёл запрос. Поле `dns` — заготовка под DNS-запись `collab.local`, без её настройки не работает. Токен не сохраняется в базе: он появится в `GET /tokens` только после первого коллбэка.
+> Русский: каждый вызов выдаёт новый уникальный токен UUID4. Готовый `callback_url` собирается из `LOCAL_IP` и `PORT`, а не из адреса, по которому пришёл запрос. Поле `dns` — имя `<token>.<DNS_DOMAIN>` для встроенного DNS-сервера: отдайте его клиенту, и его DNS-запросы будут записываться под этим токеном (см. «DNS Capture»). Токен не сохраняется в базе: он появится в `GET /tokens` только после первого коллбэка или DNS-запроса.
 
 ### `/c/{token}`
 
@@ -158,19 +164,54 @@ Response `200`:
 }
 ```
 
-On a failure while reading the body or saving to the database the service still responds with HTTP **200**, and the body is a two-element array holding the error and the intended status code:
+On a failure while reading the body or saving to the database the service responds with HTTP **500** and a JSON object with the error message:
 
 ```json
-[{"error": "database is locked"}, 500]
+{"error": "database is locked"}
 ```
 
-> Русский: принимает пять методов — `GET`, `POST`, `PUT`, `DELETE`, `PATCH`. Сохраняет IP клиента, метод, все заголовки, все query-параметры, тело (ошибки декодирования игнорируются) и время. Токен **не проверяется** — принимается любая строка, даже если `GET /generate` её никогда не выдавал. Обратите внимание на ошибочный ответ: HTTP-статус остаётся **200**, а `500` находится вторым элементом массива в теле, то есть на код ответа это не влияет.
+> Русский: принимает пять методов — `GET`, `POST`, `PUT`, `DELETE`, `PATCH`. Сохраняет IP клиента, метод, все заголовки, все query-параметры, тело (ошибки декодирования игнорируются) и время. Токен **не проверяется** — принимается любая строка, даже если `GET /generate` её никогда не выдавал. При сбое чтения тела или записи в базу сервис отвечает HTTP **500** с объектом вида `{"error": "..."}`.
 
 ```bash
 curl -s -X POST "http://127.0.0.1:8000/c/$TOKEN?source=demo" \
   -H "Content-Type: application/json" \
   -d '{"order": 42, "amount": 19.99}'
 ```
+
+### DNS Capture
+
+Besides HTTP callbacks the service runs a UDP DNS server in the same process (`DNS_PORT`), so you can catch clients that resolve the token's name — including lookups made before an HTTP callback, or instead of it.
+
+Every parsed query is stored as a journal entry with method `DNS`, the client IP, and a `query` object holding the `name` and the record `qtype`. It appears in `GET /logs/{token}` next to HTTP records and counts in `GET /stats/{token}` — the `methods` breakdown gains `"DNS"` — so `/tokens`, `DELETE /logs/{token}` and automatic cleanup apply to DNS entries as well.
+
+Token grouping: the token is the **first label of the queried name that parses as a UUID**; if there is none, the first label is used. `data123.<token>.collab.local` groups under the token, `www.example.com` groups under `www`. Like HTTP paths, the token is not validated.
+
+Answers for any name under `DNS_DOMAIN` (subdomains included):
+
+| Query type | Response |
+|---|---|
+| `A` | `LOCAL_IP` |
+| `AAAA` | `::1` |
+| `TXT` | `"mini-collaborator"` |
+| other types | NOERROR, no records |
+| names outside `DNS_DOMAIN` | NXDOMAIN |
+
+Every query is recorded regardless of the answer.
+
+Port `53` needs root; a bind failure is not fatal — the service logs a warning and continues HTTP-only. For unprivileged runs set `DNS_PORT=1053`:
+
+```bash
+DNS_PORT=1053 python run.py
+
+# Ask the built-in server directly (-p matches DNS_PORT)
+dig @127.0.0.1 -p 1053 "$TOKEN.collab.local"
+dig @127.0.0.1 -p 1053 TXT "$TOKEN.collab.local"
+
+# Then check the journal — the DNS entry sits next to HTTP ones
+curl -s "http://127.0.0.1:8000/logs/$TOKEN" | python3 -m json.tool
+```
+
+> Русский: помимо HTTP-коллбэков сервис поднимает UDP DNS-сервер в том же процессе (`DNS_PORT`) и записывает каждый разобранный запрос — имя, тип записи, IP клиента и время — с методом `DNS`. Такие записи попадают в общий журнал `/logs/{token}` и статистику `/stats/{token}` (в `methods` появится `"DNS"`), поэтому `/tokens`, удаление и автоочистка работают с ними одинаково. Токен — первая метка имени, являющаяся UUID; если её нет — первая метка (`data123.<token>.collab.local` группируется под токеном). Ответы для имён под `DNS_DOMAIN`: `A` → `LOCAL_IP`, `AAAA` → `::1`, `TXT` → заглушка; прочие типы — NOERROR без записей, имена вне домена — NXDOMAIN; записывается всё независимо от ответа. Порт ниже 1024 требует root, при ошибке привязки сервис продолжает работу только с HTTP — для запуска без прав задайте `DNS_PORT=1053`.
 
 ### `GET /tokens`
 
@@ -241,25 +282,23 @@ Response `200`:
 |---|---|
 | `total` | Number of stored callbacks for the token |
 | `unique_ips` | Number of distinct client IPs |
-| `methods` | Callback count per HTTP method |
+| `methods` | Callback count per method; DNS lookups count as `DNS` |
 | `first_request` / `last_request` | Oldest and newest callback, ISO 8601 UTC |
-| `recent` | Up to 10 entries with `time`, `method`, `ip` |
+| `recent` | Up to 10 newest entries with `time`, `method`, `ip` |
 
-When the token has no records the service responds with HTTP **200** and the array:
+When the token has no records the service responds with HTTP **404**:
 
 ```json
-[{"error": "Token not found"}, 404]
+{"error": "Token not found"}
 ```
 
-The `404` is the second array element, not the HTTP status code.
-
-`recent` is taken from an unsorted query result, so when a token has more than 10 callbacks it is not guaranteed to be the 10 newest ones — for a strict time window read `/logs/{token}` and filter on `created_at` yourself.
+`recent` holds up to 10 newest callbacks for the token, sorted by `created_at` descending.
 
 ```bash
 curl "http://127.0.0.1:8000/stats/$TOKEN"
 ```
 
-> Русский: агрегаты по токену — общее число записей, количество уникальных IP, распределение по HTTP-методам, границы по времени и список `recent`. Поле `recent` берётся из неотсортированной выборки, поэтому при более чем 10 коллбэках это не обязательно 10 самых свежих — для точного окна времени читайте `/logs/{token}` и фильтруйте по `created_at`. При отсутствии записей HTTP-статус снова **200**, а `404` находится вторым элементом массива `[{"error": "Token not found"}, 404]`, то есть на код ответа не влияет.
+> Русский: агрегаты по токену — общее число записей, количество уникальных IP, распределение по HTTP-методам, границы по времени и список `recent` из 10 самых свежих коллбэков (от новых к старым). При отсутствии записей сервис отвечает HTTP **404** с телом `{"error": "Token not found"}`.
 
 ### `DELETE /logs/{token}`
 
@@ -323,16 +362,18 @@ curl -s -X POST "http://192.168.1.100:8000/c/$TOKEN" -d 'anything they send'
 |---|---|
 | `run.py` | Entry point — starts uvicorn from `HOST`, `PORT`, `DEBUG` |
 | `app/main.py` | FastAPI application: all routes and the background cleanup task |
+| `app/dns_server.py` | Built-in UDP DNS server: answers queries, stores them as `DNS` records |
 | `app/config.py` | Reads every setting from the environment with defaults |
 | `app/models.py` | SQLAlchemy `Callback` model and table mapping |
 | `app/database.py` | Engine, session factory and the `get_db` dependency |
 | `requirements.txt` | Pinned dependencies |
+| `tests/` | API tests — pytest + FastAPI TestClient |
 | `.env.sample` | Template for `.env` — copy it and adjust |
-| `Dockerfile` | Image definition, `python:3.10-slim`, exposes 8000 |
+| `Dockerfile` | Image definition, `python:3.14-slim`, exposes 8000 |
 
 Table `callbacks` is created automatically at startup if it does not exist yet.
 
-> Русский: точка входа — `run.py`, вся логика и маршруты — в `app/main.py`, настройки — в `app/config.py`, модель `Callback` — в `app/models.py`, движок и сессии — в `app/database.py`. Таблица `callbacks` создаётся автоматически при старте, если её ещё нет.
+> Русский: точка входа — `run.py`, вся логика и маршруты — в `app/main.py`, встроенный UDP DNS-сервер — в `app/dns_server.py`, настройки — в `app/config.py`, модель `Callback` — в `app/models.py`, движок и сессии — в `app/database.py`. Таблица `callbacks` создаётся автоматически при старте, если её ещё нет. Тесты лежат в `tests/` (HTTP — в `test_api.py`, DNS — в `test_dns.py`), запускаются командой `pytest`.
 
 ## Troubleshooting
 
@@ -352,16 +393,16 @@ The process refuses to start or logs an address-in-use error. Free the port or m
 
 Expected behaviour: `GET /generate` does not persist the token. It appears only once at least one callback has been recorded for it. Send a request to `/c/<token>` and re-check.
 
-**`recent` does not show the latest callbacks**
+**The DNS server did not start**
 
-`recent` is built from an unsorted query, so with more than 10 callbacks the entries are not guaranteed to be the newest. Use `GET /logs/{token}`, which is sorted by `created_at` descending.
+The log shows a warning about binding `DNS_PORT`. Ports below 1024 need root, so an unprivileged run cannot take `53`. Set `DNS_PORT=1053` (and in Docker map `-p 1053:53/udp`). The service keeps working HTTP-only either way.
 
-**Error responses carry a 200 status**
+**DNS queries do not group under the token**
 
-`GET /stats/{token}` for an unknown token and `/c/{token}` on a save failure both respond with HTTP 200 and a two-element array such as `[{"error": "Token not found"}, 404]`. The numeric code lives inside the body. If you are branching on the HTTP status, check the array contents too.
+Grouping uses the first label of the queried name that parses as a UUID. A name without a UUID label is recorded under its first label instead — check `GET /tokens` for that label, or query the exact `<token>.<DNS_DOMAIN>` name.
 
 **Records vanish earlier than expected**
 
 The cleanup task deletes anything older than `CLEANUP_HOURS`. Lower it to keep history longer, and remember it runs every `CLEANUP_INTERVAL` seconds.
 
-> Русский: разобран типовой набор проблем — занятый порт, незаданный `LOCAL_IP`, потеря SQLite-базы при пересоздании контейнера, отсутствие токена в списке до первого коллбэка, неполный `recent` в статистике и неожиданный HTTP-статус 200 при ошибке. Для каждой указано конкретное действие: сменить `PORT`, задать реальный адрес в `LOCAL_IP`, смонтировать директорию, отправить тестовый коллбэк, читать отсортированный `/logs/{token}` и разбирать тело ответа как массив.
+> Русский: разобран типовой набор проблем — занятый порт, незаданный `LOCAL_IP`, потеря SQLite-базы при пересоздании контейнера, отсутствие токена в списке до первого коллбэка, незапустившийся DNS-сервер (порт ниже 1024 требует root — используйте `DNS_PORT=1053`) и DNS-запросы вне токена (группировка идёт по первой метке-UUID). Для каждой указано конкретное действие.

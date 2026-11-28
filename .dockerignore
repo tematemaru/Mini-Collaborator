@@ -1,0 +1,37 @@
+# Venv
+venv/
+env/
+.venv/
+
+# Python
+**/__pycache__/
+**/*.py[cod]
+.pytest_cache/
+
+# Секреты и данные — не запекаем в образ
+.env
+.env.local
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.sqlite
+**/*.sqlite3
+callbacks.db
+
+# Git и IDE
+.git/
+.gitignore
+.vscode/
+.idea/
+**/.DS_Store
+*.log
+
+# Служебное
+openspec/
+.gigacode/
+.opencode/
+tests/
+Dockerfile
+.dockerignore
+Readme.md
+AGENTS.md
