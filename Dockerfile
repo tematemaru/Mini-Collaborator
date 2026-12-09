@@ -12,4 +12,6 @@ COPY . .
 EXPOSE 8000
 EXPOSE 53/udp
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Точка входа та же, что и локально: HOST, PORT и DEBUG из окружения
+# (в том числе из --env-file) применяются и в контейнере.
+CMD ["python", "run.py"]

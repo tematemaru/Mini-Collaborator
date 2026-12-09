@@ -1,12 +1,14 @@
-from datetime import datetime, timezone
-from sqlalchemy import Integer, String, Text, DateTime
+from datetime import UTC, datetime
+
+from sqlalchemy import DateTime, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
+
 from app.database import Base
 
 
 def utcnow():
     """Наивный UTC-timestamp: замена deprecated datetime.utcnow, совместим с SQLite"""
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 class Callback(Base):

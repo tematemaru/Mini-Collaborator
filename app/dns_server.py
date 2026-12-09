@@ -6,7 +6,7 @@ import asyncio
 import json
 import uuid
 
-from dnslib import A, AAAA, DNSRecord, QTYPE, RCODE, RR, TXT
+from dnslib import AAAA, QTYPE, RCODE, RR, TXT, A, DNSRecord
 
 from app.database import SessionLocal
 from app.models import Callback
@@ -53,12 +53,18 @@ class DNSProtocol(asyncio.DatagramProtocol):
         self.local_ip = local_ip
         self.domain = domain
         self.transport = None
+        self._tasks = set()  # ссылки на задачи: без них их может собрать GC до завершения
 
     def connection_made(self, transport):
         self.transport = transport
 
+    def connection_lost(self, exc):
+        self.transport = None
+
     def datagram_received(self, data, addr):
-        asyncio.get_running_loop().create_task(self._handle(data, addr))
+        task = asyncio.get_running_loop().create_task(self._handle(data, addr))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     async def _handle(self, data, addr):
         try:
@@ -75,6 +81,8 @@ class DNSProtocol(asyncio.DatagramProtocol):
         except Exception as e:
             print(f"[ERROR] Сохранение DNS-запроса: {e}")
 
+        if self.transport is None or self.transport.is_closing():
+            return  # транспорт закрыли, пока шла запись в БД, — отвечать некуда
         reply = build_reply(request, self.local_ip, self.domain)
         self.transport.sendto(reply.pack(), addr)
 

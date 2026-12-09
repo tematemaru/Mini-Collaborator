@@ -1,10 +1,13 @@
 import json
 import uuid
+from datetime import timedelta
 
 from fastapi.testclient import TestClient
 
-from app import config
-from app.main import app
+from app import __version__, config
+from app.database import SessionLocal
+from app.main import app, cleanup_once
+from app.models import Callback, utcnow
 
 
 def test_root():
@@ -14,7 +17,8 @@ def test_root():
         data = response.json()
         assert data["status"] == "ok"
         assert data["service"] == "Mini Collaborator"
-        assert data["version"]
+        assert data["version"] == __version__  # версия одна на весь сервис
+        assert data["server_ip"] == config.Config.LOCAL_IP
 
 
 def test_generate():
@@ -106,3 +110,42 @@ def test_delete_logs():
         r = client.delete(f"/logs/{token}")
         assert r.status_code == 200
         assert r.json()["deleted"] == 0
+
+
+def test_cleanup_removes_only_outdated_records(monkeypatch):
+    monkeypatch.setattr(config.Config, "CLEANUP_HOURS", 24)
+    old_token, fresh_token = str(uuid.uuid4()), str(uuid.uuid4())
+
+    db = SessionLocal()
+    try:
+        db.add(Callback(
+            token=old_token,
+            ip="10.0.0.1",
+            method="POST",
+            headers="{}",
+            query="{}",
+            body="",
+            created_at=utcnow() - timedelta(hours=25),  # старше срока хранения
+        ))
+        db.add(Callback(
+            token=fresh_token,
+            ip="10.0.0.1",
+            method="DNS",
+            headers="{}",
+            query="{}",
+            body="",
+        ))
+        db.commit()
+
+        def stored(token):
+            return db.query(Callback).filter(Callback.token == token).count()
+
+        assert cleanup_once(db) == 1
+        db.commit()
+        assert stored(old_token) == 0
+        assert stored(fresh_token) == 1
+
+        # устаревших записей больше нет — повторная очистка ничего не удаляет
+        assert cleanup_once(db) == 0
+    finally:
+        db.close()

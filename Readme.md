@@ -54,7 +54,7 @@ docker build -t mini-collaborator .
 docker run -p 8000:8000 -p 1053:53/udp --env-file .env mini-collaborator
 ```
 
-The image is built from `Dockerfile` (`python:3.14-slim`), exposes `8000` and `53/udp`, and starts `uvicorn app.main:app --host 0.0.0.0 --port 8000`. The DNS server binds `53/udp` inside the container without issues (containers run as root); the host's own `53` is usually taken by the system resolver, hence the `1053:53/udp` mapping above.
+The image is built from `Dockerfile` (`python:3.14-slim`), exposes `8000` and `53/udp`, and starts with `python run.py` — the same entry point as a local run, so `HOST`, `PORT` and `DEBUG` from the env file apply inside the container unchanged. Change `PORT` in `.env` and the `-p` mapping accordingly (`-p 8000:9000` for `PORT=9000`). The DNS server binds `53/udp` inside the container without issues (containers run as root); the host's own `53` is usually taken by the system resolver, hence the `1053:53/udp` mapping above.
 
 Because the database is a SQLite file (`callbacks.db`) kept inside the container, its data is lost when the container is removed. Mount a host directory to keep it:
 
@@ -63,7 +63,7 @@ docker run -p 8000:8000 -p 1053:53/udp --env-file .env -v "$(pwd)/data:/app/data
   -e DATABASE_URL=sqlite:////app/data/callbacks.db mini-collaborator
 ```
 
-> Русский: сборка образа и запуск контейнера с пробросом портов 8000 (HTTP) и 1053→53/udp (DNS) и передачей `.env`. Внутри контейнера DNS-сервер слушает 53/udp от root, поэтому привязка проходит всегда; на хосте порт 53 обычно занят системным резолвером, поэтому наружу пробрасываем 1053. Учтите, что SQLite-база лежит внутри контейнера и удаляется вместе с ним — монтируйте директорию и переопределяйте `DATABASE_URL`, если коллбэки должны переживать пересоздание контейнера.
+> Русский: сборка образа и запуск контейнера с пробросом портов 8000 (HTTP) и 1053→53/udp (DNS) и передачей `.env`. Контейнер запускается той же командой `python run.py`, что и локальный запуск, поэтому `HOST`, `PORT` и `DEBUG` из `.env` действуют и внутри него — меняете `PORT`, меняйте и проброс порта в `-p`. Внутри контейнера DNS-сервер слушает 53/udp от root, поэтому привязка проходит всегда; на хосте порт 53 обычно занят системным резолвером, поэтому наружу пробрасываем 1053. Учтите, что SQLite-база лежит внутри контейнера и удаляется вместе с ним — монтируйте директорию и переопределяйте `DATABASE_URL`, если коллбэки должны переживать пересоздание контейнера.
 
 ## Environment Variables
 
@@ -356,6 +356,20 @@ curl -s -X POST "http://192.168.1.100:8000/c/$TOKEN" -d 'anything they send'
 
 > Русский: сквозной сценарий — токен из `GET /generate` сохраняется в shell-переменную `TOKEN` и переиспользуется во всех следующих командах. Переменная экспортируется как обычный результат `curl`, поэтому все примеры копируются и выполняются подряд без правок. Внешний сервис при этом просто отправляет запрос на `callback_url` — специальная интеграция не требуется.
 
+## Development
+
+Tests and the linter need the dev requirements on top of the runtime ones:
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+ruff check .
+```
+
+`requirements-dev.txt` includes `requirements.txt` and adds `pytest`, `httpx2` and `ruff`; the Docker image installs the runtime list only. CI (`.github/workflows/ci.yml`) runs the same two commands on every push and pull request.
+
+> Русский: для работы с кодом поставьте `requirements-dev.txt` — он включает рантайм-зависимости и добавляет `pytest`, `httpx2` и `ruff`; в Docker-образ ставится только рантайм-список. Тесты запускаются командой `pytest`, линтер — `ruff check .` (`ruff check --fix .` правит автоматически). Те же две команды выполняет CI на каждый push и pull request.
+
 ## Project Structure
 
 | Path | Purpose |
@@ -366,14 +380,17 @@ curl -s -X POST "http://192.168.1.100:8000/c/$TOKEN" -d 'anything they send'
 | `app/config.py` | Reads every setting from the environment with defaults |
 | `app/models.py` | SQLAlchemy `Callback` model and table mapping |
 | `app/database.py` | Engine, session factory and the `get_db` dependency |
-| `requirements.txt` | Pinned dependencies |
-| `tests/` | API tests — pytest + FastAPI TestClient |
+| `requirements.txt` | Pinned runtime dependencies — the only list the Docker image installs |
+| `requirements-dev.txt` | Runtime dependencies plus `pytest`, `httpx2` and `ruff` |
+| `ruff.toml` | Linter configuration |
+| `tests/` | Tests — HTTP endpoints, DNS capture and records cleanup; pytest + FastAPI TestClient |
+| `.github/workflows/ci.yml` | CI: `ruff` and `pytest` on every push and pull request |
 | `.env.sample` | Template for `.env` — copy it and adjust |
-| `Dockerfile` | Image definition, `python:3.14-slim`, exposes 8000 |
+| `Dockerfile` | Image definition, `python:3.14-slim`, exposes `8000` and `53/udp` |
 
 Table `callbacks` is created automatically at startup if it does not exist yet.
 
-> Русский: точка входа — `run.py`, вся логика и маршруты — в `app/main.py`, встроенный UDP DNS-сервер — в `app/dns_server.py`, настройки — в `app/config.py`, модель `Callback` — в `app/models.py`, движок и сессии — в `app/database.py`. Таблица `callbacks` создаётся автоматически при старте, если её ещё нет. Тесты лежат в `tests/` (HTTP — в `test_api.py`, DNS — в `test_dns.py`), запускаются командой `pytest`.
+> Русский: точка входа — `run.py`, вся логика и маршруты — в `app/main.py`, встроенный UDP DNS-сервер — в `app/dns_server.py`, настройки — в `app/config.py`, модель `Callback` — в `app/models.py`, движок и сессии — в `app/database.py`. Таблица `callbacks` создаётся автоматически при старте, если её ещё нет. Тесты лежат в `tests/` (HTTP и очистка — в `test_api.py`, DNS — в `test_dns.py`), запускаются командой `pytest`; для них нужен `requirements-dev.txt`, а не только рантайм-список.
 
 ## Troubleshooting
 
@@ -403,6 +420,10 @@ Grouping uses the first label of the queried name that parses as a UUID. A name 
 
 **Records vanish earlier than expected**
 
-The cleanup task deletes anything older than `CLEANUP_HOURS`. Lower it to keep history longer, and remember it runs every `CLEANUP_INTERVAL` seconds.
+The cleanup task deletes anything older than `CLEANUP_HOURS`. Raise it to keep history longer, and remember that a record is only removed on the next pass after it expires — the task runs every `CLEANUP_INTERVAL` seconds.
 
-> Русский: разобран типовой набор проблем — занятый порт, незаданный `LOCAL_IP`, потеря SQLite-базы при пересоздании контейнера, отсутствие токена в списке до первого коллбэка, незапустившийся DNS-сервер (порт ниже 1024 требует root — используйте `DNS_PORT=1053`) и DNS-запросы вне токена (группировка идёт по первой метке-UUID). Для каждой указано конкретное действие.
+**`pytest` or `ruff` is not found**
+
+The runtime dependency list is enough to start the service but ships no test tooling. Install the dev list — it includes the runtime one: `pip install -r requirements-dev.txt`.
+
+> Русский: разобран типовой набор проблем — занятый порт, незаданный `LOCAL_IP`, потеря SQLite-базы при пересоздании контейнера, отсутствие токена в списке до первого коллбэка, незапустившийся DNS-сервер (порт ниже 1024 требует root — используйте `DNS_PORT=1053`), DNS-запросы вне токена (группировка идёт по первой метке-UUID) и отсутствие `pytest`/`ruff` (нужен `requirements-dev.txt`). Для каждой указано конкретное действие.

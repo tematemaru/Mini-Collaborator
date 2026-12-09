@@ -1,25 +1,29 @@
-from contextlib import asynccontextmanager, suppress
-
 import asyncio
 import json
 import uuid
+from contextlib import asynccontextmanager, suppress
 from datetime import timedelta
 
-from fastapi import FastAPI, Request, Depends
+from fastapi import Depends, FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.database import get_db, Base, engine, SessionLocal
-from app.models import Callback, utcnow
-from app.dns_server import start_dns_server
+from app import __version__
 from app.config import Config
-
-VERSION = "2.1.0"
+from app.database import Base, SessionLocal, engine, get_db
+from app.dns_server import start_dns_server
+from app.models import Callback, utcnow
 
 # Создаем таблицы
 Base.metadata.create_all(bind=engine)
+
+
+def cleanup_once(db: Session) -> int:
+    """Удаляет записи старше CLEANUP_HOURS и возвращает число удалённых."""
+    cutoff = utcnow() - timedelta(hours=Config.CLEANUP_HOURS)
+    return db.query(Callback).filter(Callback.created_at < cutoff).delete()
 
 
 async def cleanup_old_callbacks():
@@ -28,8 +32,7 @@ async def cleanup_old_callbacks():
         await asyncio.sleep(Config.CLEANUP_INTERVAL)
         db = SessionLocal()
         try:
-            cutoff = utcnow() - timedelta(hours=Config.CLEANUP_HOURS)
-            deleted = db.query(Callback).filter(Callback.created_at < cutoff).delete()
+            deleted = cleanup_once(db)
             db.commit()
             if Config.DEBUG and deleted:
                 print(f"[CLEANUP] Удалено {deleted} старых записей")
@@ -67,7 +70,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Mini Collaborator",
-    version=VERSION,
+    version=__version__,
     debug=Config.DEBUG,
     lifespan=lifespan,
 )
@@ -78,7 +81,7 @@ def root():
     return {
         "status": "ok",
         "service": "Mini Collaborator",
-        "version": VERSION,
+        "version": __version__,
         "server_ip": Config.LOCAL_IP
     }
 

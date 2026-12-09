@@ -1,0 +1,15 @@
+# Линтер: ruff check .        — проверить,
+#        ruff check --fix .   — поправить автоматически.
+line-length = 100
+target-version = "py314"
+
+exclude = ["venv", ".opencode", ".gigacode", "openspec"]
+
+[lint]
+# E, W — pycodestyle, F — pyflakes, I — порядок импортов,
+# UP — современный синтаксис, B — типовые баги (bugbear)
+select = ["E", "W", "F", "I", "UP", "B"]
+
+[lint.flake8-bugbear]
+# Depends()/Query() в значениях по умолчанию — идиома FastAPI, а не B008
+extend-immutable-calls = ["fastapi.Depends", "fastapi.params.Depends"]

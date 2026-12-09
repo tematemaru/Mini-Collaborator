@@ -1,11 +1,15 @@
 import asyncio
 import json
+import socket
 import uuid
 
-from dnslib import DNSQuestion, DNSRecord, QTYPE, RCODE
+from dnslib import QTYPE, RCODE, DNSQuestion, DNSRecord
+from fastapi.testclient import TestClient
 
+from app import config
 from app.database import SessionLocal
 from app.dns_server import build_reply, extract_token, start_dns_server
+from app.main import app
 from app.models import Callback
 
 
@@ -87,3 +91,22 @@ def test_dns_server_records_query_and_answers():
         assert row.body == ""
     finally:
         db.close()
+
+
+def test_app_keeps_working_http_only_when_dns_port_is_taken(monkeypatch, capsys):
+    # держим UDP-порт занятым — так же, как его держит системный резолвер на 53
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    blocker.bind(("0.0.0.0", 0))
+    monkeypatch.setattr(config.Config, "DNS_ENABLED", True)
+    monkeypatch.setattr(config.Config, "DNS_PORT", blocker.getsockname()[1])
+
+    try:
+        with TestClient(app) as client:
+            response = client.get("/")
+            assert response.status_code == 200
+            assert response.json()["status"] == "ok"
+
+        # сервис не упал, а предупредил и продолжил работу без DNS
+        assert "продолжает работу без DNS" in capsys.readouterr().out
+    finally:
+        blocker.close()
