@@ -31,6 +31,8 @@ openspec/
 .gigacode/
 .opencode/
 tests/
+pytest.ini
+.github/
 Dockerfile
 .dockerignore
 Readme.md

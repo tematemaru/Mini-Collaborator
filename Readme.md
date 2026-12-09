@@ -383,6 +383,7 @@ ruff check .
 | `requirements.txt` | Pinned runtime dependencies — the only list the Docker image installs |
 | `requirements-dev.txt` | Runtime dependencies plus `pytest`, `httpx2` and `ruff` |
 | `ruff.toml` | Linter configuration |
+| `pytest.ini` | Test runner configuration — puts the repo root on `sys.path`, so plain `pytest` works |
 | `tests/` | Tests — HTTP endpoints, DNS capture and records cleanup; pytest + FastAPI TestClient |
 | `.github/workflows/ci.yml` | CI: `ruff` and `pytest` on every push and pull request |
 | `.env.sample` | Template for `.env` — copy it and adjust |
